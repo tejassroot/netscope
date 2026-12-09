@@ -90,7 +90,7 @@ func WriteReports(
 		if err := os.MkdirAll(filepath.Dir(targetPath), 0o750); err != nil {
 			return written, fmt.Errorf("create output directory: %w", err)
 		}
-		if err := os.WriteFile(targetPath, buf.Bytes(), 0o644); err != nil {
+		if err := os.WriteFile(targetPath, buf.Bytes(), 0o600); err != nil {
 			return written, fmt.Errorf("write %s report: %w", f, err)
 		}
 		written = append(written, targetPath)
@@ -191,11 +191,11 @@ func renderTerminalScan(w io.Writer, res *model.ScanResult, diff *model.ScanDiff
 	c := getPalette(noColor)
 
 	fmt.Fprintf(w, "%sNETSCOPE SCAN REPORT%s\n", c.bold+c.cyan, c.reset)
-	fmt.Fprintf(w, "Scan ID:   %s\n", res.ID)
-	fmt.Fprintf(w, "Targets:   %s\n", strings.Join(res.Targets, ", "))
-	fmt.Fprintf(w, "Mode:      %s (profile: %s)\n", res.Mode, res.Profile)
+	fmt.Fprintf(w, "Scan ID:   %s\n", termSafe(res.ID))
+	fmt.Fprintf(w, "Targets:   %s\n", termSafe(strings.Join(res.Targets, ", ")))
+	fmt.Fprintf(w, "Mode:      %s (profile: %s)\n", termSafe(res.Mode), termSafe(res.Profile))
 	if res.NmapVersion != "" {
-		fmt.Fprintf(w, "Engine:    %s\n", res.NmapVersion)
+		fmt.Fprintf(w, "Engine:    %s\n", termSafe(res.NmapVersion))
 	}
 	fmt.Fprintf(w, "Timestamp: %s (duration: %.2fs)\n", res.CreatedAt.Format(time.RFC3339), res.DurationSec)
 	fmt.Fprintf(w, "Summary:   %s%d hosts up%s / %d total | %s%d open ports%s | %d services | %d TLS (%d issues) | %d HTTP\n\n",
@@ -229,8 +229,9 @@ func renderTerminalScan(w io.Writer, res *model.ScanResult, diff *model.ScanDiff
 				}
 			}
 			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-				h.IP, h.Status, valueOrDash(joinHostnames(h)), valueOrDash(h.MAC),
-				valueOrDash(h.Vendor), valueOrDash(h.OS), portsStr,
+				termSafe(h.IP), termSafe(h.Status), valueOrDash(termSafe(joinHostnames(h))),
+				valueOrDash(termSafe(h.MAC)), valueOrDash(termSafe(h.Vendor)),
+				valueOrDash(termSafe(h.OS)), portsStr,
 			)
 		}
 		_ = tw.Flush()
@@ -240,8 +241,8 @@ func renderTerminalScan(w io.Writer, res *model.ScanResult, diff *model.ScanDiff
 			if h.Status == "down" || len(h.Ports) == 0 {
 				continue
 			}
-			hdr := h.IP
-			if hn := joinHostnames(h); hn != "" {
+			hdr := termSafe(h.IP)
+			if hn := termSafe(joinHostnames(h)); hn != "" {
 				hdr += " (" + hn + ")"
 			}
 			fmt.Fprintf(w, "%sHOST %s%s\n", c.bold+c.cyan, hdr, c.reset)
@@ -262,7 +263,8 @@ func renderTerminalScan(w io.Writer, res *model.ScanResult, diff *model.ScanDiff
 				}
 				details = singleLine(details, 64)
 				fmt.Fprintf(ptw, "%d/%s\t%s\t%s\t%s\t%s\n",
-					p.Number, p.Protocol, p.State, valueOrDash(p.Service), valueOrDash(ver), valueOrDash(details),
+					p.Number, termSafe(p.Protocol), termSafe(p.State),
+					valueOrDash(termSafe(p.Service)), valueOrDash(termSafe(ver)), valueOrDash(details),
 				)
 			}
 			_ = ptw.Flush()
@@ -271,15 +273,15 @@ func renderTerminalScan(w io.Writer, res *model.ScanResult, diff *model.ScanDiff
 				fmt.Fprintf(w, "  %sTLS Certificates:%s\n", c.bold, c.reset)
 				for _, t := range h.TLS {
 					if t.Error != "" {
-						fmt.Fprintf(w, "    - %d/tcp: error: %s\n", t.Port, t.Error)
+						fmt.Fprintf(w, "    - %d/tcp: error: %s\n", t.Port, termSafe(t.Error))
 						continue
 					}
 					issueTag := c.green + "OK" + c.reset
 					if len(t.Issues) > 0 {
-						issueTag = c.yellow + strings.Join(t.Issues, "; ") + c.reset
+						issueTag = c.yellow + termSafe(strings.Join(t.Issues, "; ")) + c.reset
 					}
 					fmt.Fprintf(w, "    - %d/tcp: %s | %s | Subject: %s | Expires: %s (%dd) | %s\n",
-						t.Port, t.Version, t.CipherSuite, t.Subject,
+						t.Port, termSafe(t.Version), termSafe(t.CipherSuite), termSafe(t.Subject),
 						t.NotAfter.Format("2006-01-02"), t.DaysRemaining, issueTag,
 					)
 				}
@@ -289,12 +291,12 @@ func renderTerminalScan(w io.Writer, res *model.ScanResult, diff *model.ScanDiff
 				fmt.Fprintf(w, "  %sHTTP Endpoints:%s\n", c.bold, c.reset)
 				for _, hp := range h.HTTP {
 					if hp.Error != "" {
-						fmt.Fprintf(w, "    - %s: error: %s\n", hp.URL, hp.Error)
+						fmt.Fprintf(w, "    - %s: error: %s\n", termSafe(hp.URL), termSafe(hp.Error))
 						continue
 					}
 					fmt.Fprintf(w, "    - %s -> %d | Title: %q | Server: %s | Missing SecHeaders: %s\n",
-						hp.URL, hp.StatusCode, valueOrDash(hp.Title), valueOrDash(hp.Server),
-						valueOrDash(strings.Join(hp.MissingSecurityHeaders, ", ")),
+						termSafe(hp.URL), hp.StatusCode, valueOrDash(termSafe(hp.Title)), valueOrDash(termSafe(hp.Server)),
+						valueOrDash(termSafe(strings.Join(hp.MissingSecurityHeaders, ", "))),
 					)
 				}
 			}
@@ -398,10 +400,10 @@ func renderCSVScan(w io.Writer, res *model.ScanResult) error {
 		}
 
 		if len(h.Ports) == 0 {
-			row := []string{
+			row := csvSafeRow([]string{
 				h.IP, h.Status, joinHostnames(h), h.MAC, h.Vendor, h.OS,
 				"", "", "", "", "", "", "", "", "", "", "", "", "", "",
-			}
+			})
 			if err := cw.Write(row); err != nil {
 				return err
 			}
@@ -419,12 +421,12 @@ func renderCSVScan(w io.Writer, res *model.ScanResult) error {
 			if hi.StatusCode > 0 {
 				statusStr = strconv.Itoa(hi.StatusCode)
 			}
-			row := []string{
+			row := csvSafeRow([]string{
 				h.IP, h.Status, joinHostnames(h), h.MAC, h.Vendor, h.OS,
 				strconv.Itoa(int(p.Number)), p.Protocol, p.State, p.Service, p.Product, p.Version,
 				ti.Version, ti.Subject, exp, strings.Join(ti.Issues, "; "),
 				hi.URL, statusStr, hi.Title, hi.Server,
-			}
+			})
 			if err := cw.Write(row); err != nil {
 				return err
 			}
@@ -440,21 +442,21 @@ func renderCSVDiff(w io.Writer, diff *model.ScanDiff) error {
 		return err
 	}
 	for _, h := range diff.AddedHosts {
-		_ = cw.Write([]string{"added_host", h.IP, "", "", fmt.Sprintf("%d open ports", countOpen(h.Ports))})
+		_ = cw.Write(csvSafeRow([]string{"added_host", h.IP, "", "", fmt.Sprintf("%d open ports", countOpen(h.Ports))}))
 	}
 	for _, h := range diff.RemovedHosts {
-		_ = cw.Write([]string{"removed_host", h.IP, "", "", "host removed or down"})
+		_ = cw.Write(csvSafeRow([]string{"removed_host", h.IP, "", "", "host removed or down"}))
 	}
 	for _, mh := range diff.ModifiedHosts {
 		for _, ap := range mh.AddedPorts {
-			_ = cw.Write([]string{"added_port", mh.IP, strconv.Itoa(int(ap.Number)), ap.Protocol, ap.Service + " " + ap.Version})
+			_ = cw.Write(csvSafeRow([]string{"added_port", mh.IP, strconv.Itoa(int(ap.Number)), ap.Protocol, ap.Service + " " + ap.Version}))
 		}
 		for _, rp := range mh.RemovedPorts {
-			_ = cw.Write([]string{"removed_port", mh.IP, strconv.Itoa(int(rp.Number)), rp.Protocol, rp.Service})
+			_ = cw.Write(csvSafeRow([]string{"removed_port", mh.IP, strconv.Itoa(int(rp.Number)), rp.Protocol, rp.Service}))
 		}
 		for _, cp := range mh.ChangedPorts {
-			_ = cw.Write([]string{"changed_port", mh.IP, strconv.Itoa(int(cp.Port)), cp.Protocol,
-				fmt.Sprintf("%s->%s (%s %s -> %s %s)", cp.OldState, cp.NewState, cp.OldService, cp.OldVersion, cp.NewService, cp.NewVersion)})
+			_ = cw.Write(csvSafeRow([]string{"changed_port", mh.IP, strconv.Itoa(int(cp.Port)), cp.Protocol,
+				fmt.Sprintf("%s->%s (%s %s -> %s %s)", cp.OldState, cp.NewState, cp.OldService, cp.OldVersion, cp.NewService, cp.NewVersion)}))
 		}
 	}
 	cw.Flush()
@@ -519,15 +521,15 @@ func renderMarkdownScan(w io.Writer, res *model.ScanResult, diff *model.ScanDiff
 			fmt.Fprint(w, "**TLS Certificates:**\n\n")
 			for _, t := range h.TLS {
 				if t.Error != "" {
-					fmt.Fprintf(w, "- `%d/tcp`: Error: %s\n", t.Port, t.Error)
+					fmt.Fprintf(w, "- `%d/tcp`: Error: %s\n", t.Port, mdEscape(t.Error))
 					continue
 				}
 				issues := "None"
 				if len(t.Issues) > 0 {
-					issues = strings.Join(t.Issues, "; ")
+					issues = mdEscape(strings.Join(t.Issues, "; "))
 				}
 				fmt.Fprintf(w, "- `%d/tcp`: %s (%s), Subject: `%s`, Expires: %s (%dd), Issues: %s\n",
-					t.Port, t.Version, t.CipherSuite, t.Subject, t.NotAfter.Format("2006-01-02"), t.DaysRemaining, issues)
+					t.Port, mdEscape(t.Version), mdEscape(t.CipherSuite), mdEscape(t.Subject), t.NotAfter.Format("2006-01-02"), t.DaysRemaining, issues)
 			}
 			fmt.Fprintln(w)
 		}
@@ -536,11 +538,12 @@ func renderMarkdownScan(w io.Writer, res *model.ScanResult, diff *model.ScanDiff
 			fmt.Fprint(w, "**HTTP Endpoints:**\n\n")
 			for _, hp := range h.HTTP {
 				if hp.Error != "" {
-					fmt.Fprintf(w, "- `%s`: Error: %s\n", hp.URL, hp.Error)
+					fmt.Fprintf(w, "- `%s`: Error: %s\n", mdEscape(hp.URL), mdEscape(hp.Error))
 					continue
 				}
 				fmt.Fprintf(w, "- `%s`: HTTP %d, Title: %q, Server: `%s`, Missing Security Headers: `%s`\n",
-					hp.URL, hp.StatusCode, hp.Title, valueOrDash(hp.Server), valueOrDash(strings.Join(hp.MissingSecurityHeaders, ", ")))
+					mdEscape(hp.URL), hp.StatusCode, mdEscape(hp.Title), mdEscape(valueOrDash(hp.Server)),
+					mdEscape(valueOrDash(strings.Join(hp.MissingSecurityHeaders, ", "))))
 			}
 			fmt.Fprintln(w)
 		}
@@ -659,6 +662,32 @@ var htmlScanTmpl = template.Must(template.New("scan").Funcs(template.FuncMap{
     <div class="card"><div class="label">New Open Ports</div><div class="val">+{{.Diff.Summary.NewOpenPorts}}</div></div>
     <div class="card"><div class="label">Closed Ports</div><div class="val">-{{.Diff.Summary.ClosedPorts}}</div></div>
   </div>
+  {{if or .Diff.AddedHosts .Diff.RemovedHosts .Diff.ModifiedHosts}}
+  <table>
+    <thead><tr><th>Change</th><th>Host</th><th>Details</th></tr></thead>
+    <tbody>
+    {{range .Diff.AddedHosts}}
+      <tr><td><span class="badge ok">+ Added</span></td><td><code>{{.IP}}</code></td><td>{{countOpen .Ports}} open port(s)</td></tr>
+    {{end}}
+    {{range .Diff.RemovedHosts}}
+      <tr><td><span class="badge bad">- Removed</span></td><td><code>{{.IP}}</code></td><td>Host removed or down</td></tr>
+    {{end}}
+    {{range .Diff.ModifiedHosts}}
+      <tr>
+        <td><span class="badge warn">~ Modified</span></td>
+        <td><code>{{.IP}}</code></td>
+        <td>
+          {{range .AddedPorts}}<div>+ Port <code>{{.Number}}/{{.Protocol}}</code> ({{valueOrDash .Service}} {{.Version}})</div>{{end}}
+          {{range .RemovedPorts}}<div>- Port <code>{{.Number}}/{{.Protocol}}</code> ({{valueOrDash .Service}})</div>{{end}}
+          {{range .ChangedPorts}}<div>~ Port <code>{{.Port}}/{{.Protocol}}</code>: {{.OldState}} &rarr; {{.NewState}} ({{.OldService}} {{.OldVersion}} &rarr; {{.NewService}} {{.NewVersion}})</div>{{end}}
+          {{if .OSChanged}}<div>~ OS: {{valueOrDash .OldOS}} &rarr; {{valueOrDash .NewOS}}</div>{{end}}
+          {{range .TLSNotes}}<div>~ TLS: {{.}}</div>{{end}}
+        </td>
+      </tr>
+    {{end}}
+    </tbody>
+  </table>
+  {{end}}
   {{end}}
 
   <h2>Host Inventory</h2>
@@ -782,11 +811,34 @@ func valueOrDash(s string) string {
 }
 
 func singleLine(s string, maxLen int) string {
-	s = strings.Join(strings.Fields(s), " ")
+	s = model.SanitizeText(s, true)
 	if maxLen > 3 && len(s) > maxLen {
 		return s[:maxLen-3] + "..."
 	}
 	return s
+}
+
+func termSafe(s string) string {
+	return model.SanitizeText(s, true)
+}
+
+func csvSafeCell(s string) string {
+	clean := model.SanitizeText(s, true)
+	if clean != "" {
+		switch clean[0] {
+		case '=', '+', '-', '@':
+			return "'" + clean
+		}
+	}
+	return clean
+}
+
+func csvSafeRow(cells []string) []string {
+	out := make([]string, len(cells))
+	for i, c := range cells {
+		out[i] = csvSafeCell(c)
+	}
+	return out
 }
 
 func countOpen(ports []model.Port) int {
@@ -800,7 +852,8 @@ func countOpen(ports []model.Port) int {
 }
 
 func mdEscape(s string) string {
+	s = model.SanitizeText(s, true)
+	s = strings.ReplaceAll(s, "`", "'")
 	s = strings.ReplaceAll(s, "|", "\\|")
-	s = strings.ReplaceAll(s, "\n", " ")
 	return s
 }

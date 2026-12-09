@@ -241,7 +241,7 @@ func convertXMLHost(xh XMLHost, ouiDB *oui.DB) model.Host {
 
 	seenHost := make(map[string]struct{})
 	for _, hn := range xh.Hostnames.Items {
-		name := strings.TrimSpace(hn.Name)
+		name := model.SanitizeText(hn.Name, true)
 		if name == "" {
 			continue
 		}
@@ -265,22 +265,23 @@ func convertXMLHost(xh XMLHost, ouiDB *oui.DB) model.Host {
 			Reason:   xp.State.Reason,
 		}
 		if xp.Service != nil {
-			p.Service = xp.Service.Name
-			p.Product = xp.Service.Product
-			p.Version = xp.Service.Version
-			p.ExtraInfo = xp.Service.ExtraInfo
+			p.Service = model.SanitizeText(xp.Service.Name, true)
+			p.Product = model.SanitizeText(xp.Service.Product, true)
+			p.Version = model.SanitizeText(xp.Service.Version, true)
+			p.ExtraInfo = model.SanitizeText(xp.Service.ExtraInfo, true)
 			p.Tunnel = xp.Service.Tunnel
 			p.Method = xp.Service.Method
 			p.Confidence = xp.Service.Conf
 			p.CPEs = append(p.CPEs, xp.Service.CPEs...)
 		}
 		for _, xs := range xp.Scripts {
+			out := model.SanitizeText(xs.Output, false)
 			p.Scripts = append(p.Scripts, model.ScriptResult{
 				ID:     xs.ID,
-				Output: strings.TrimSpace(xs.Output),
+				Output: out,
 			})
 			if xs.ID == "banner" && p.Banner == "" {
-				p.Banner = strings.TrimSpace(xs.Output)
+				p.Banner = out
 			}
 		}
 		h.Ports = append(h.Ports, p)
@@ -289,14 +290,14 @@ func convertXMLHost(xh XMLHost, ouiDB *oui.DB) model.Host {
 	for _, xs := range xh.HostScript.Scripts {
 		h.HostScripts = append(h.HostScripts, model.ScriptResult{
 			ID:     xs.ID,
-			Output: strings.TrimSpace(xs.Output),
+			Output: model.SanitizeText(xs.Output, false),
 		})
 	}
 
 	for idx, xm := range xh.OS.Matches {
 		acc, _ := strconv.Atoi(xm.Accuracy)
 		om := model.OSMatch{
-			Name:     xm.Name,
+			Name:     model.SanitizeText(xm.Name, true),
 			Accuracy: acc,
 		}
 		if len(xm.Classes) > 0 {

@@ -95,3 +95,31 @@ func TestStoreLifecycleAndDiff(t *testing.T) {
 		t.Fatalf("Delete by prefix failed: %v", err)
 	}
 }
+
+func TestStorePathTraversalRejectedAndDownUpCounters(t *testing.T) {
+	store := NewStore(t.TempDir())
+	for _, badID := range []string{"../escape", "sub/dir", "..", "a\\b"} {
+		if _, err := store.Save(&model.ScanResult{ID: badID}); err == nil {
+			t.Fatalf("expected error for unsafe scan ID %q", badID)
+		}
+	}
+
+	base := &model.ScanResult{
+		ID: "base-1",
+		Hosts: []model.Host{
+			{IP: "10.0.0.1", Status: "down", Ports: nil},
+			{IP: "10.0.0.2", Status: "up", Ports: []model.Port{{Number: 80, Protocol: "tcp", State: "open"}}},
+		},
+	}
+	curr := &model.ScanResult{
+		ID: "curr-1",
+		Hosts: []model.Host{
+			{IP: "10.0.0.1", Status: "up", Ports: []model.Port{{Number: 22, Protocol: "tcp", State: "open"}}},
+			{IP: "10.0.0.2", Status: "down", Ports: nil},
+		},
+	}
+	d := Diff(base, curr)
+	if d.Summary.AddedHosts != 1 || d.Summary.NewOpenPorts != 1 || d.Summary.RemovedHosts != 1 || d.Summary.ClosedPorts != 1 {
+		t.Fatalf("unexpected down<->up diff summary: %+v", d.Summary)
+	}
+}

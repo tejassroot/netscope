@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.2] - 2026-12-09
+
+### Fixed
+- Convert IPv4 ranges (including multi-`/24` ranges) and `--exclude` entries into Nmap-compatible octet syntax (`formatRangeForNmap`).
+- Stop cross-host HTTP redirects in `probe.inspectHTTP` (`http.ErrUseLastResponse` + off-target dial guard) to prevent SSRF pivots and metadata misattribution.
+- Strip ANSI escape and control sequences across terminal/Markdown/XML metadata (`model.SanitizeText`), neutralize CSV formula prefixes (`=`, `+`, `-`, `@`), and harden Markdown backtick/pipe escaping.
+- Enforce strict scan ID validation and directory-containment checks in `history.Store.Save`.
+- Stream Nmap XML via `StdoutPipe()` instead of buffering full stdout, clamp worker concurrency to `MaxConcurrency` (`800`), and fix `down <-> up` diff port accounting plus HTML diff host/port detail tables.
+- Tighten exported report file permissions to `0o600`, handle `--help` across all subcommands, load user config defaults in `import`/`diff`/`history`, and silence `setup-go` missing `go.sum` cache warnings in CI/Release workflows.
+
 ## [0.1.1] - 2026-12-09
 
 ### Changed

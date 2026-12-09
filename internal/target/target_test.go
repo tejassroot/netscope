@@ -78,3 +78,26 @@ func TestLoadTargetFile(t *testing.T) {
 		t.Fatalf("expected 3 targets, got %d: %v", len(got), got)
 	}
 }
+
+func TestNmapRangeAndExcludeFormatting(t *testing.T) {
+	spec, err := ParseTargets(
+		[]string{"192.168.1.10-192.168.1.20", "192.168.1.250-192.168.2.5"},
+		[]string{" 192.168.1.12-192.168.1.15 "},
+		1024,
+	)
+	if err != nil {
+		t.Fatalf("ParseTargets failed: %v", err)
+	}
+	wantArgs := []string{"192.168.1.10-20", "192.168.1.250-255", "192.168.2.0-5"}
+	if len(spec.NmapArgs) != len(wantArgs) {
+		t.Fatalf("expected NmapArgs %v, got %v", wantArgs, spec.NmapArgs)
+	}
+	for i := range wantArgs {
+		if spec.NmapArgs[i] != wantArgs[i] {
+			t.Fatalf("NmapArgs[%d]: expected %q, got %q", i, wantArgs[i], spec.NmapArgs[i])
+		}
+	}
+	if len(spec.NmapExcludes) != 1 || spec.NmapExcludes[0] != "192.168.1.12-15" {
+		t.Fatalf("expected NmapExcludes [192.168.1.12-15], got %v", spec.NmapExcludes)
+	}
+}

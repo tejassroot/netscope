@@ -4,9 +4,13 @@ package model
 
 import (
 	"net/netip"
+	"regexp"
 	"sort"
+	"strings"
 	"time"
 )
+
+var ansiEscapeRe = regexp.MustCompile(`\x1b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|[@-Z\\-_])`)
 
 // SchemaVersion identifies the JSON snapshot schema version.
 const SchemaVersion = "1.0"
@@ -266,4 +270,35 @@ func sortPorts(ports []Port) {
 		}
 		return ports[i].Protocol < ports[j].Protocol
 	})
+}
+
+// SanitizeText strips ANSI escape sequences and non-printable control characters
+// while optionally preserving spaces/newlines.
+func SanitizeText(s string, singleLine bool) string {
+	if s == "" {
+		return ""
+	}
+	cleaned := ansiEscapeRe.ReplaceAllString(s, "")
+	var b strings.Builder
+	b.Grow(len(cleaned))
+	for _, r := range cleaned {
+		switch {
+		case r == '\n' || r == '\r' || r == '\t':
+			if singleLine {
+				b.WriteByte(' ')
+			} else if r == '\n' {
+				b.WriteByte('\n')
+			} else {
+				b.WriteByte(' ')
+			}
+		case r < 0x20 || (r >= 0x7f && r <= 0x9f):
+			continue
+		default:
+			b.WriteRune(r)
+		}
+	}
+	if singleLine {
+		return strings.Join(strings.Fields(b.String()), " ")
+	}
+	return strings.TrimSpace(b.String())
 }

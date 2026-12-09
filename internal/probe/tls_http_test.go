@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strconv"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -70,5 +71,49 @@ func TestEnrichHostsTLSAndHTTP(t *testing.T) {
 	}
 	if len(hi.SecurityHeaders) != 1 || len(hi.MissingSecurityHeaders) == 0 {
 		t.Fatalf("unexpected security header posture: %+v", hi)
+	}
+}
+
+func TestHTTPNoCrossHostRedirectSSRF(t *testing.T) {
+	var secretHits atomic.Int32
+	secretSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		secretHits.Add(1)
+		_, _ = fmt.Fprint(w, "<title>Internal Secret</title>")
+	}))
+	defer secretSrv.Close()
+
+	redirSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, secretSrv.URL+"/metadata", http.StatusFound)
+	}))
+	defer redirSrv.Close()
+
+	u, _ := url.Parse(redirSrv.URL)
+	pInt, _ := strconv.Atoi(u.Port())
+
+	hosts := []model.Host{
+		{
+			IP:     "127.0.0.1",
+			Status: "up",
+			Ports: []model.Port{
+				{Number: uint16(pInt), Protocol: "tcp", State: "open", Service: "http"},
+			},
+		},
+	}
+
+	EnrichHosts(context.Background(), hosts, Options{
+		Concurrency: 2,
+		Timeout:     2 * time.Second,
+		ProbeHTTP:   true,
+	})
+
+	if secretHits.Load() != 0 {
+		t.Fatalf("expected cross-host redirect target not to be fetched, got %d hits", secretHits.Load())
+	}
+	if len(hosts[0].HTTP) != 1 {
+		t.Fatalf("expected 1 HTTP entry, got %+v", hosts[0].HTTP)
+	}
+	hi := hosts[0].HTTP[0]
+	if hi.Error != "" || hi.StatusCode != http.StatusFound || hi.RedirectURL != secretSrv.URL+"/metadata" {
+		t.Fatalf("unexpected HTTP redirect capture: %+v", hi)
 	}
 }

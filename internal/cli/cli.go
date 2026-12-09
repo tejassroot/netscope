@@ -39,10 +39,22 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		printUsage(stdout)
 		return 0
 	case "version", "--version", "-V":
+		if hasHelpArg(rest) {
+			fmt.Fprintln(stdout, "usage: netscope version")
+			return 0
+		}
 		return cmdVersion(stdout)
 	case "doctor":
+		if hasHelpArg(rest) {
+			fmt.Fprintln(stdout, "usage: netscope doctor")
+			return 0
+		}
 		return cmdDoctor(stdout)
 	case "completion":
+		if hasHelpArg(rest) {
+			fmt.Fprintln(stdout, "usage: netscope completion <bash|zsh|fish>")
+			return 0
+		}
 		return cmdCompletion(rest, stdout, stderr)
 	case "scan":
 		return cmdScan(rest, false, stdout, stderr)
@@ -472,7 +484,7 @@ func cmdImport(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
-
+	applyBasicUserConfig(fs, &historyDir, &noColor)
 	if fs.NArg() != 1 {
 		fmt.Fprintln(stderr, "error: import requires exactly one Nmap XML file path")
 		return 2
@@ -552,7 +564,7 @@ func cmdDiff(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
-
+	applyBasicUserConfig(fs, &historyDir, &noColor)
 	if fs.NArg() != 2 {
 		fmt.Fprintln(stderr, "error: diff requires <baseline> and <current> (scan ID, 'latest', JSON file, or Nmap XML file)")
 		return 2
@@ -580,7 +592,7 @@ func cmdDiff(args []string, stdout, stderr io.Writer) int {
 	diff := history.Diff(base, curr)
 
 	if outPath != "" {
-		f, err := os.Create(outPath)
+		f, err := os.OpenFile(outPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 		if err != nil {
 			fmt.Fprintf(stderr, "error: %v\n", err)
 			return 1
@@ -622,7 +634,7 @@ func cmdHistory(args []string, stdout, stderr io.Writer) int {
 		}
 		return 2
 	}
-
+	applyBasicUserConfig(fs, &historyDir, &noColor)
 	pos := fs.Args()
 	action := "list"
 	if len(pos) > 0 {
@@ -694,13 +706,42 @@ func cmdHistory(args []string, stdout, stderr io.Writer) int {
 }
 
 func boolFlagNames(fs *flag.FlagSet) map[string]bool {
-	res := make(map[string]bool)
+	res := map[string]bool{
+		"h":    true,
+		"help": true,
+	}
 	fs.VisitAll(func(f *flag.Flag) {
 		if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && bf.IsBoolFlag() {
 			res[f.Name] = true
 		}
 	})
 	return res
+}
+
+func hasHelpArg(args []string) bool {
+	for _, a := range args {
+		if a == "-h" || a == "--help" {
+			return true
+		}
+	}
+	return false
+}
+
+func applyBasicUserConfig(fs *flag.FlagSet, historyDir *string, noColor *bool) {
+	cfg, err := config.LoadUserConfig("")
+	if err != nil || cfg == nil {
+		return
+	}
+	set := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) {
+		set[f.Name] = true
+	})
+	if !set["history-dir"] && cfg.HistoryDir != "" {
+		*historyDir = cfg.HistoryDir
+	}
+	if !set["no-color"] && cfg.NoColor != nil {
+		*noColor = *cfg.NoColor
+	}
 }
 
 // reorderFlagsBeforeArgs moves flags placed after positional args before them so

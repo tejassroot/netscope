@@ -102,6 +102,11 @@ func (e *Engine) Run(ctx context.Context, req ScanRequest) (*model.ScanResult, e
 		NmapVersion:   e.NmapCaps.Version,
 	}
 
+	if req.Concurrency > config.MaxConcurrency {
+		res.Warnings = append(res.Warnings, fmt.Sprintf("concurrency %d clamped to max %d", req.Concurrency, config.MaxConcurrency))
+		req.Concurrency = config.MaxConcurrency
+	}
+
 	if mode != "fast" && !e.NmapCaps.Available {
 		res.Warnings = append(res.Warnings, "nmap binary not found in PATH; falling back to pure-Go fast scanner")
 		mode = "fast"
@@ -169,7 +174,7 @@ func (e *Engine) runNmapMode(
 	topN int,
 	res *model.ScanResult,
 ) error {
-	nmapOpts := buildNmapOptions(req, spec.NmapArgs, res.Profile, portRangeStr, topN, req.SkipPing)
+	nmapOpts := buildNmapOptions(req, spec.NmapArgs, spec.NmapExcludes, res.Profile, portRangeStr, topN, req.SkipPing)
 	e.progress(req, "Running Nmap (%s profile) against %d target spec(s)...", res.Profile, len(spec.NmapArgs))
 	nres, warnings, err := nmap.Run(ctx, e.NmapBin, nmapOpts, e.OUIDB)
 	res.Warnings = append(res.Warnings, warnings...)
@@ -255,7 +260,7 @@ func (e *Engine) runHybridMode(
 	// avoids probing thousands of dead IPs on subnets like /24.
 	if !req.SkipPing && len(spec.IPs)+len(spec.Hostnames) > 4 {
 		e.progress(req, "[1/3] Discovering live hosts across %d target(s)...", len(spec.IPs)+len(spec.Hostnames))
-		discOpts := buildNmapOptions(req, spec.NmapArgs, "discovery", "", 0, false)
+		discOpts := buildNmapOptions(req, spec.NmapArgs, spec.NmapExcludes, "discovery", "", 0, false)
 		dres, dwarns, err := nmap.Run(ctx, e.NmapBin, discOpts, e.OUIDB)
 		res.Warnings = append(res.Warnings, dwarns...)
 		if err != nil {
@@ -334,7 +339,7 @@ func (e *Engine) runHybridMode(
 		targetedPorts = portRangeStr
 	}
 
-	nmapOpts := buildNmapOptions(req, nmapTargets, res.Profile, targetedPorts, topN, true)
+	nmapOpts := buildNmapOptions(req, nmapTargets, spec.NmapExcludes, res.Profile, targetedPorts, topN, true)
 
 	e.progress(req, "[3/3] Fingerprinting %d live host(s) on port(s) %s with Nmap...", len(nmapTargets), targetedPorts)
 	nres, nwarns, err := nmap.Run(ctx, e.NmapBin, nmapOpts, e.OUIDB)
@@ -500,13 +505,14 @@ func (e *Engine) resolvePorts(profile, portSpec string, topPorts int) ([]uint16,
 func buildNmapOptions(
 	req ScanRequest,
 	targets []string,
+	excludes []string,
 	profile, portSpec string,
 	topPorts int,
 	skipPing bool,
 ) nmap.Options {
 	return nmap.Options{
 		Targets:     targets,
-		Excludes:    req.Excludes,
+		Excludes:    excludes,
 		Profile:     profile,
 		PortSpec:    portSpec,
 		TopPorts:    topPorts,

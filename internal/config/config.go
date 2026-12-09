@@ -24,6 +24,7 @@ const (
 	DefaultNmapMACPrefixes = "/usr/share/nmap/nmap-mac-prefixes"
 	DefaultARPTablePath    = "/proc/net/arp"
 	DefaultConcurrency     = 350
+	MaxConcurrency         = 800
 	DefaultProbeTimeout    = 700 * time.Millisecond
 	DefaultScanTimeout     = 15 * time.Minute
 	DefaultMaxExpandHosts  = 65536

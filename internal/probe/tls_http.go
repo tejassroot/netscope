@@ -226,8 +226,8 @@ func inspectTLS(ctx context.Context, ip, sni string, port uint16, timeout time.D
 	}
 
 	cert := cs.PeerCertificates[0]
-	info.Subject = cert.Subject.String()
-	info.Issuer = cert.Issuer.String()
+	info.Subject = model.SanitizeText(cert.Subject.String(), true)
+	info.Issuer = model.SanitizeText(cert.Issuer.String(), true)
 	info.NotBefore = cert.NotBefore.UTC()
 	info.NotAfter = cert.NotAfter.UTC()
 
@@ -240,7 +240,7 @@ func inspectTLS(ctx context.Context, ip, sni string, port uint16, timeout time.D
 	info.FingerprintSHA256 = hex.EncodeToString(sum[:])
 
 	for _, name := range cert.DNSNames {
-		info.SANs = append(info.SANs, name)
+		info.SANs = append(info.SANs, model.SanitizeText(name, true))
 	}
 	for _, cip := range cert.IPAddresses {
 		info.SANs = append(info.SANs, cip.String())
@@ -285,15 +285,14 @@ func inspectHTTP(
 		URL:    rawURL,
 	}
 
-	var redirects []string
 	tr := &http.Transport{
 		DialContext: func(dctx context.Context, network, addr string) (net.Conn, error) {
 			d := &net.Dialer{Timeout: timeout}
-			// Pin initial target host connections to the scanned IP so virtual hosts work reliably.
+			// Pin connections to the scanned IP:port and do not follow cross-host redirects.
 			if h, _, splitErr := net.SplitHostPort(addr); splitErr == nil && h == strings.Trim(targetHost, "[]") {
 				return d.DialContext(dctx, network, connectAddr)
 			}
-			return d.DialContext(dctx, network, addr)
+			return nil, fmt.Errorf("refusing off-target dial to %q", addr)
 		},
 		TLSClientConfig: &tls.Config{
 			InsecureSkipVerify: true, // Intentional: inspect HTTP metadata on self-signed internal endpoints.
@@ -307,11 +306,7 @@ func inspectHTTP(
 		Timeout:   timeout,
 		Transport: tr,
 		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 3 {
-				return http.ErrUseLastResponse
-			}
-			redirects = append(redirects, req.URL.String())
-			return nil
+			return http.ErrUseLastResponse
 		},
 	}
 
@@ -331,11 +326,11 @@ func inspectHTTP(
 	defer resp.Body.Close()
 
 	info.StatusCode = resp.StatusCode
-	info.Server = strings.TrimSpace(resp.Header.Get("Server"))
-	info.PoweredBy = strings.TrimSpace(resp.Header.Get("X-Powered-By"))
-	info.ContentType = strings.TrimSpace(resp.Header.Get("Content-Type"))
-	if len(redirects) > 0 {
-		info.RedirectURL = redirects[len(redirects)-1]
+	info.Server = model.SanitizeText(resp.Header.Get("Server"), true)
+	info.PoweredBy = model.SanitizeText(resp.Header.Get("X-Powered-By"), true)
+	info.ContentType = model.SanitizeText(resp.Header.Get("Content-Type"), true)
+	if loc := resp.Header.Get("Location"); loc != "" {
+		info.RedirectURL = model.SanitizeText(loc, true)
 	}
 
 	bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 64*1024))
@@ -415,8 +410,7 @@ func extractHTMLTitle(body []byte) string {
 		return ""
 	}
 	raw := html.UnescapeString(string(m[1]))
-	fields := strings.Fields(raw)
-	title := strings.Join(fields, " ")
+	title := model.SanitizeText(raw, true)
 	if len(title) > 120 {
 		return title[:117] + "..."
 	}

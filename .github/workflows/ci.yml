@@ -23,6 +23,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache: false
 
       - name: Install Nmap (Linux)
         if: runner.os == 'Linux'
@@ -72,6 +73,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+          cache: false
 
       - name: Build ${{ matrix.goos }}/${{ matrix.goarch }}
         env:

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tejassroot/netscope/internal/config"
 	"github.com/tejassroot/netscope/internal/oui"
 	"github.com/tejassroot/netscope/internal/services"
 	"github.com/tejassroot/netscope/internal/target"
@@ -104,5 +105,12 @@ func TestScanPortsLocalBannerAndHTTP(t *testing.T) {
 	}
 	if !foundSSH || !foundHTTP {
 		t.Fatalf("missing expected ports: ssh=%v http=%v", foundSSH, foundHTTP)
+	}
+}
+
+func TestNormalizeOptsClampsConcurrency(t *testing.T) {
+	got := normalizeOpts(Options{Concurrency: 50000})
+	if got.Concurrency != config.MaxConcurrency {
+		t.Fatalf("expected concurrency clamped to %d, got %d", config.MaxConcurrency, got.Concurrency)
 	}
 }

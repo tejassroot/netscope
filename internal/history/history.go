@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -18,6 +19,8 @@ import (
 	"github.com/tejassroot/netscope/internal/nmap"
 	"github.com/tejassroot/netscope/internal/oui"
 )
+
+var validScanIDRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 
 // Entry summarizes a stored scan snapshot on disk.
 type Entry struct {
@@ -69,6 +72,9 @@ func (s *Store) Save(res *model.ScanResult) (string, error) {
 	if res.ID == "" {
 		res.ID = GenerateID(res.Targets, res.CreatedAt)
 	}
+	if err := validateScanID(res.ID); err != nil {
+		return "", err
+	}
 	res.Normalize()
 
 	data, err := json.MarshalIndent(res, "", "  ")
@@ -76,7 +82,12 @@ func (s *Store) Save(res *model.ScanResult) (string, error) {
 		return "", fmt.Errorf("marshal scan result: %w", err)
 	}
 
-	finalPath := filepath.Join(s.Dir, res.ID+".json")
+	baseDir := filepath.Clean(s.Dir)
+	finalPath := filepath.Clean(filepath.Join(baseDir, res.ID+".json"))
+	rel, err := filepath.Rel(baseDir, finalPath)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return "", fmt.Errorf("invalid snapshot path for scan ID %q", res.ID)
+	}
 	tmpPath := finalPath + ".tmp"
 	if err := os.WriteFile(tmpPath, data, 0o600); err != nil {
 		return "", fmt.Errorf("write snapshot temp file: %w", err)
@@ -273,11 +284,13 @@ func Diff(baseline, current *model.ScanResult) *model.ScanDiff {
 		if bh.Status == "down" && ch.Status == "up" {
 			diff.AddedHosts = append(diff.AddedHosts, ch)
 			diff.Summary.AddedHosts++
+			diff.Summary.NewOpenPorts += countOpenPorts(ch.Ports)
 			continue
 		}
 		if bh.Status == "up" && ch.Status == "down" {
 			diff.RemovedHosts = append(diff.RemovedHosts, bh)
 			diff.Summary.RemovedHosts++
+			diff.Summary.ClosedPorts += countOpenPorts(bh.Ports)
 			continue
 		}
 
@@ -502,4 +515,21 @@ func sanitizeSlug(s string) string {
 		return "target"
 	}
 	return b.String()
+}
+
+func validateScanID(id string) error {
+	if id == "" || id == "." || id == ".." || strings.Contains(id, "..") || !validScanIDRe.MatchString(id) {
+		return fmt.Errorf("invalid scan ID %q", id)
+	}
+	return nil
+}
+
+func countOpenPorts(ports []model.Port) int {
+	n := 0
+	for _, p := range ports {
+		if p.State == "open" {
+			n++
+		}
+	}
+	return n
 }

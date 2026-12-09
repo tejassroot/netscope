@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"regexp"
@@ -205,7 +206,7 @@ func parseTimingFlag(raw string) (string, error) {
 	return fmt.Sprintf("-T%d", n), nil
 }
 
-// Run executes Nmap with the given options and parses its XML stdout.
+// Run executes Nmap with the given options and streams its XML stdout into ParseXML.
 func Run(ctx context.Context, binary string, opts Options, ouiDB *oui.DB) (*model.ScanResult, []string, error) {
 	caps := DetectCapabilities(binary)
 	if !caps.Available {
@@ -218,16 +219,29 @@ func Run(ctx context.Context, binary string, opts Options, ouiDB *oui.DB) (*mode
 	}
 
 	cmd := exec.CommandContext(ctx, caps.BinaryPath, args...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
+	stdoutPipe, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, warnings, fmt.Errorf("open nmap stdout pipe: %w", err)
+	}
+	var stderr limitedBuffer
+	stderr.limit = 1 << 20
 	cmd.Stderr = &stderr
 
-	if err := cmd.Run(); err != nil {
+	if err := cmd.Start(); err != nil {
+		return nil, warnings, fmt.Errorf("start nmap: %w", err)
+	}
+
+	res, parseErr := ParseXML(stdoutPipe, ouiDB)
+	// Drain any trailing bytes so Wait never deadlocks on a full pipe if ParseXML stopped early.
+	_, _ = io.Copy(io.Discard, stdoutPipe)
+
+	waitErr := cmd.Wait()
+	if waitErr != nil {
 		errMsg := strings.TrimSpace(stderr.String())
 		if errMsg != "" {
-			return nil, warnings, fmt.Errorf("nmap execution failed: %w: %s", err, errMsg)
+			return nil, warnings, fmt.Errorf("nmap execution failed: %w: %s", waitErr, errMsg)
 		}
-		return nil, warnings, fmt.Errorf("nmap execution failed: %w", err)
+		return nil, warnings, fmt.Errorf("nmap execution failed: %w", waitErr)
 	}
 
 	if errText := strings.TrimSpace(stderr.String()); errText != "" {
@@ -239,12 +253,32 @@ func Run(ctx context.Context, binary string, opts Options, ouiDB *oui.DB) (*mode
 		}
 	}
 
-	res, err := ParseXML(&stdout, ouiDB)
-	if err != nil {
-		return nil, warnings, err
+	if parseErr != nil {
+		return nil, warnings, parseErr
 	}
 	if res.NmapVersion == "" && caps.Version != "" {
 		res.NmapVersion = caps.Version
 	}
 	return res, warnings, nil
+}
+
+type limitedBuffer struct {
+	buf   bytes.Buffer
+	limit int
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	if l.buf.Len() < l.limit {
+		remain := l.limit - l.buf.Len()
+		if len(p) <= remain {
+			l.buf.Write(p)
+		} else {
+			l.buf.Write(p[:remain])
+		}
+	}
+	return len(p), nil
+}
+
+func (l *limitedBuffer) String() string {
+	return l.buf.String()
 }

@@ -20,11 +20,12 @@ var validHostnameRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9._-]{0,253}[A-Z
 
 // Spec contains normalized targets and exclusions for scanning.
 type Spec struct {
-	Raw       []string
-	Excludes  []string
-	IPs       []netip.Addr
-	Hostnames []string
-	NmapArgs  []string
+	Raw          []string
+	Excludes     []string
+	NmapExcludes []string
+	IPs          []netip.Addr
+	Hostnames    []string
+	NmapArgs     []string
 }
 
 type ipRange struct {
@@ -33,9 +34,10 @@ type ipRange struct {
 }
 
 type excludeMatcher struct {
-	prefixes []netip.Prefix
-	ranges   []ipRange
-	hosts    map[string]struct{}
+	prefixes     []netip.Prefix
+	ranges       []ipRange
+	hosts        map[string]struct{}
+	nmapExcludes []string
 }
 
 // LoadTargetFile reads non-empty, non-comment target lines from a file.
@@ -48,6 +50,7 @@ func LoadTargetFile(path string) ([]string, error) {
 
 	var targets []string
 	scanner := bufio.NewScanner(f)
+	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -81,8 +84,9 @@ func ParseTargets(raw []string, excludes []string, maxExpand int) (*Spec, error)
 	}
 
 	spec := &Spec{
-		Raw:      append([]string(nil), raw...),
-		Excludes: append([]string(nil), excludes...),
+		Raw:          append([]string(nil), raw...),
+		Excludes:     append([]string(nil), excludes...),
+		NmapExcludes: ex.nmapExcludes,
 	}
 	seenIP := make(map[netip.Addr]struct{})
 	seenHost := make(map[string]struct{})
@@ -161,7 +165,7 @@ func parseOneTarget(
 		if count > uint64(maxExpand) {
 			return fmt.Errorf("target range %q expands to %d hosts (limit %d)", tok, count, maxExpand)
 		}
-		spec.NmapArgs = append(spec.NmapArgs, fmt.Sprintf("%s-%s", r.start, r.end))
+		spec.NmapArgs = append(spec.NmapArgs, formatRangeForNmap(r)...)
 		for addr := r.start; addr.Compare(r.end) <= 0; addr = addr.Next() {
 			if !ex.matchesIP(addr) {
 				if _, ok := seenIP[addr]; !ok {
@@ -206,10 +210,13 @@ func buildExcludeMatcher(excludes []string) (*excludeMatcher, error) {
 			if addr, err := netip.ParseAddr(tok); err == nil {
 				addr = addr.Unmap()
 				ex.prefixes = append(ex.prefixes, netip.PrefixFrom(addr, addr.BitLen()))
+				ex.nmapExcludes = append(ex.nmapExcludes, addr.String())
 				continue
 			}
 			if prefix, err := netip.ParsePrefix(tok); err == nil {
-				ex.prefixes = append(ex.prefixes, prefix.Masked())
+				masked := prefix.Masked()
+				ex.prefixes = append(ex.prefixes, masked)
+				ex.nmapExcludes = append(ex.nmapExcludes, masked.String())
 				continue
 			}
 			if r, ok, err := parseIPv4Range(tok); ok {
@@ -217,12 +224,15 @@ func buildExcludeMatcher(excludes []string) (*excludeMatcher, error) {
 					return nil, err
 				}
 				ex.ranges = append(ex.ranges, r)
+				ex.nmapExcludes = append(ex.nmapExcludes, formatRangeForNmap(r)...)
 				continue
 			}
 			if !validHostnameRe.MatchString(tok) {
 				return nil, fmt.Errorf("invalid exclude %q", tok)
 			}
-			ex.hosts[strings.ToLower(tok)] = struct{}{}
+			lower := strings.ToLower(tok)
+			ex.hosts[lower] = struct{}{}
+			ex.nmapExcludes = append(ex.nmapExcludes, lower)
 		}
 	}
 	return ex, nil
@@ -301,6 +311,37 @@ func rangeCount(r ipRange) uint64 {
 	sv := uint32(s[0])<<24 | uint32(s[1])<<16 | uint32(s[2])<<8 | uint32(s[3])
 	ev := uint32(e[0])<<24 | uint32(e[1])<<16 | uint32(e[2])<<8 | uint32(e[3])
 	return uint64(ev-sv) + 1
+}
+
+// formatRangeForNmap splits an IPv4 range into Nmap-compatible octet ranges
+// (e.g. "192.168.1.10-20") along /24 boundaries, because Nmap does not support
+// "IP1-IP2" syntax.
+func formatRangeForNmap(r ipRange) []string {
+	s := r.start.As4()
+	e := r.end.As4()
+	startSlash24 := uint32(s[0])<<16 | uint32(s[1])<<8 | uint32(s[2])
+	endSlash24 := uint32(e[0])<<16 | uint32(e[1])<<8 | uint32(e[2])
+
+	var out []string
+	for cur := startSlash24; cur <= endSlash24; cur++ {
+		lo := byte(0)
+		hi := byte(255)
+		if cur == startSlash24 {
+			lo = s[3]
+		}
+		if cur == endSlash24 {
+			hi = e[3]
+		}
+		a := byte(cur >> 16)
+		b := byte(cur >> 8)
+		c := byte(cur)
+		if lo == hi {
+			out = append(out, fmt.Sprintf("%d.%d.%d.%d", a, b, c, lo))
+		} else {
+			out = append(out, fmt.Sprintf("%d.%d.%d.%d-%d", a, b, c, lo, hi))
+		}
+	}
+	return out
 }
 
 // ParsePortSpec parses port specs ("22,80,443", "1-1024", "top100", "top1000", "all")

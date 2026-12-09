@@ -534,17 +534,15 @@ func isKnownNonHTTPPort(port uint16, svc string) bool {
 }
 
 func sanitizeBanner(s string) string {
+	clean := model.SanitizeText(s, false)
+	if clean == "" {
+		return ""
+	}
 	var b strings.Builder
-	sc := bufio.NewScanner(strings.NewReader(s))
+	sc := bufio.NewScanner(strings.NewReader(clean))
 	lines := 0
 	for sc.Scan() && lines < 6 {
-		line := strings.Map(func(r rune) rune {
-			if r >= 32 && r <= 126 {
-				return r
-			}
-			return -1
-		}, sc.Text())
-		line = strings.TrimSpace(line)
+		line := strings.TrimSpace(sc.Text())
 		if line != "" {
 			if lines > 0 {
 				b.WriteByte('\n')
@@ -563,6 +561,8 @@ func sanitizeBanner(s string) string {
 func normalizeOpts(opts Options) Options {
 	if opts.Concurrency <= 0 {
 		opts.Concurrency = config.DefaultConcurrency
+	} else if opts.Concurrency > config.MaxConcurrency {
+		opts.Concurrency = config.MaxConcurrency
 	}
 	if opts.ProbeTimeout <= 0 {
 		opts.ProbeTimeout = config.DefaultProbeTimeout
