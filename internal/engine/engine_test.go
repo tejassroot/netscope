@@ -8,6 +8,9 @@ import (
 	"net/url"
 	"testing"
 	"time"
+
+	"github.com/tejassroot/netscope/internal/model"
+	"github.com/tejassroot/netscope/internal/target"
 )
 
 func TestEngineFastAndHybridWithLocalServer(t *testing.T) {
@@ -68,5 +71,45 @@ func TestEngineFastAndHybridWithLocalServer(t *testing.T) {
 	}
 	if len(hybRes.Hosts[0].TLS) == 0 || len(hybRes.Hosts[0].HTTP) == 0 {
 		t.Fatalf("expected TLS and HTTP enrichment in hybrid mode: tls=%+v http=%+v", hybRes.Hosts[0].TLS, hybRes.Hosts[0].HTTP)
+	}
+}
+
+func TestBuildLiveSpecAndMergeDiscoveredMetadata(t *testing.T) {
+	orig, err := target.ParseTargets([]string{"192.168.1.0/24"}, []string{"192.168.1.99"}, 1024)
+	if err != nil {
+		t.Fatal(err)
+	}
+	disc := []model.Host{
+		{
+			IP:        "192.168.1.1",
+			MAC:       "52:54:00:11:22:33",
+			Vendor:    "QEMU/KVM",
+			Status:    "up",
+			Hostnames: []model.Hostname{{Name: "gw.lan", Type: "PTR"}},
+		},
+		{
+			IP:     "192.168.1.20",
+			Status: "up",
+		},
+	}
+
+	liveSpec, discMap := buildLiveSpec(disc, orig)
+	if len(liveSpec.IPs) != 2 || len(discMap) != 2 {
+		t.Fatalf("unexpected liveSpec/discMap sizes: %d / %d", len(liveSpec.IPs), len(discMap))
+	}
+
+	scanned := []model.Host{
+		{
+			IP:     "192.168.1.1",
+			Status: "up",
+			Ports:  []model.Port{{Number: 80, Protocol: "tcp", State: "open", Service: "http"}},
+		},
+	}
+	merged := mergeDiscoveredMetadata(discMap, scanned)
+	if len(merged) != 2 {
+		t.Fatalf("expected 2 merged hosts (including host with 0 open ports), got %d", len(merged))
+	}
+	if merged[0].MAC != "52:54:00:11:22:33" || merged[0].Vendor != "QEMU/KVM" || len(merged[0].Hostnames) != 1 {
+		t.Fatalf("expected MAC/Vendor/Hostname preserved: %+v", merged[0])
 	}
 }

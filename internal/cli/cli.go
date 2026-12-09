@@ -302,6 +302,7 @@ func cmdScan(args []string, discoveryOnly bool, stdout, stderr io.Writer) int {
 		NoDNS:        opts.noDNS,
 		SkipPing:     opts.skipPing,
 		OpenOnly:     opts.openOnly,
+		Progress:     !opts.quiet,
 		Verbose:      opts.verbose && !opts.quiet,
 		Logf: func(format string, a ...any) {
 			fmt.Fprintf(stderr, "[netscope] "+format+"\n", a...)

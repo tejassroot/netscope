@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.1.1] - 2026-12-09
+
+### Changed
+- Added host-discovery pre-filtering (`nmap -sn` in `hybrid` mode, `DiscoverHosts` in `fast` mode) before sweeping subnets so dead hosts on CIDRs like `/24` are skipped automatically unless `-Pn` is set.
+- Tuned default concurrency (`350`), probe timeout (`700ms`), and banner read deadlines for faster subnet sweeps.
+- Enabled step-by-step phase progress output on stderr by default (suppressible with `--quiet` / `-q`).
+
 ## [0.1.0] - 2026-12-09
 
 ### Added

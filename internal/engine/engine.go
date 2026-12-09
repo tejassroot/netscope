@@ -5,6 +5,7 @@ package engine
 import (
 	"context"
 	"fmt"
+	"net/netip"
 	"strings"
 	"time"
 
@@ -41,6 +42,7 @@ type ScanRequest struct {
 	NoDNS        bool
 	SkipPing     bool
 	OpenOnly     bool
+	Progress     bool
 	Verbose      bool
 	Logf         func(format string, args ...any)
 }
@@ -121,11 +123,11 @@ func (e *Engine) Run(ctx context.Context, req ScanRequest) (*model.ScanResult, e
 		return nil, fmt.Errorf("unknown scan mode %q (valid: hybrid, nmap, fast)", req.Mode)
 	}
 
-	if profile != "discovery" && (!req.NoTLS || !req.NoHTTP) {
-		e.log(req, "Running TLS/HTTP enrichment probes across discovered open ports...")
+	if profile != "discovery" && len(res.Hosts) > 0 && (!req.NoTLS || !req.NoHTTP) {
+		e.progress(req, "Inspecting TLS certificates & HTTP metadata...")
 		probe.EnrichHosts(ctx, res.Hosts, probe.Options{
 			Concurrency: min(max(req.Concurrency, 16), 128),
-			Timeout:     maxDuration(req.ProbeTimeout, 2500*time.Millisecond),
+			Timeout:     maxDuration(req.ProbeTimeout, 2000*time.Millisecond),
 			ProbeTLS:    !req.NoTLS,
 			ProbeHTTP:   !req.NoHTTP,
 		})
@@ -168,7 +170,7 @@ func (e *Engine) runNmapMode(
 	res *model.ScanResult,
 ) error {
 	nmapOpts := buildNmapOptions(req, spec.NmapArgs, res.Profile, portRangeStr, topN, req.SkipPing)
-	e.log(req, "Running Nmap (%s profile) against %s...", res.Profile, strings.Join(spec.NmapArgs, ", "))
+	e.progress(req, "Running Nmap (%s profile) against %d target spec(s)...", res.Profile, len(spec.NmapArgs))
 	nres, warnings, err := nmap.Run(ctx, e.NmapBin, nmapOpts, e.OUIDB)
 	res.Warnings = append(res.Warnings, warnings...)
 	if err != nil {
@@ -202,16 +204,31 @@ func (e *Engine) runFastMode(
 		ARPTablePath: config.DefaultARPTablePath,
 	}
 	if res.Profile == "discovery" {
-		e.log(req, "Running pure-Go LAN/host discovery...")
+		e.progress(req, "Discovering live hosts across %d IP(s)...", len(spec.IPs)+len(spec.Hostnames))
 		hosts, warns := fastscan.DiscoverHosts(ctx, spec, fopts, e.OUIDB)
 		res.Hosts = hosts
 		res.Warnings = append(res.Warnings, warns...)
 		return
 	}
 
-	e.log(req, "Running Go high-concurrency sweep (%d ports, concurrency=%d)...", len(ports), max(req.Concurrency, config.DefaultConcurrency))
-	hosts, warns := fastscan.ScanPorts(ctx, spec, ports, fopts, e.SvcDB, e.OUIDB)
-	res.Hosts = hosts
+	sweepSpec := spec
+	var discoveredMap map[string]model.Host
+	if !req.SkipPing && len(spec.IPs) > 8 {
+		e.progress(req, "Discovering live hosts across %d IP(s)...", len(spec.IPs)+len(spec.Hostnames))
+		discOpts := fopts
+		discOpts.ProbeTimeout = minDuration(maxDuration(fopts.ProbeTimeout, 400*time.Millisecond), 500*time.Millisecond)
+		discHosts, discWarns := fastscan.DiscoverHosts(ctx, spec, discOpts, e.OUIDB)
+		res.Warnings = append(res.Warnings, discWarns...)
+		if len(discHosts) == 0 {
+			res.Hosts = nil
+			return
+		}
+		sweepSpec, discoveredMap = buildLiveSpec(discHosts, spec)
+	}
+
+	e.progress(req, "Sweeping %d TCP ports across %d host(s)...", len(ports), len(sweepSpec.IPs)+len(sweepSpec.Hostnames))
+	hosts, warns := fastscan.ScanPorts(ctx, sweepSpec, ports, fopts, e.SvcDB, e.OUIDB)
+	res.Hosts = mergeDiscoveredMetadata(discoveredMap, hosts)
 	res.Warnings = append(res.Warnings, warns...)
 	if req.UDP {
 		res.Warnings = append(res.Warnings, "UDP scanning is not available in fast mode; use --mode hybrid or --mode nmap as root")
@@ -228,13 +245,42 @@ func (e *Engine) runHybridMode(
 	res *model.ScanResult,
 ) error {
 	if res.Profile == "discovery" {
-		if err := e.runNmapMode(ctx, req, spec, "", 0, res); err != nil {
-			return err
-		}
-		return nil
+		return e.runNmapMode(ctx, req, spec, "", 0, res)
 	}
 
-	// Phase 1: High-concurrency Go TCP sweep to locate live hosts and open ports quickly.
+	sweepSpec := spec
+	var discoveredMap map[string]model.Host
+
+	// Phase 1 (subnets/multi-host): Fast ARP/ICMP/TCP host discovery with Nmap -sn
+	// avoids probing thousands of dead IPs on subnets like /24.
+	if !req.SkipPing && len(spec.IPs)+len(spec.Hostnames) > 4 {
+		e.progress(req, "[1/3] Discovering live hosts across %d target(s)...", len(spec.IPs)+len(spec.Hostnames))
+		discOpts := buildNmapOptions(req, spec.NmapArgs, "discovery", "", 0, false)
+		dres, dwarns, err := nmap.Run(ctx, e.NmapBin, discOpts, e.OUIDB)
+		res.Warnings = append(res.Warnings, dwarns...)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			res.Warnings = append(res.Warnings, fmt.Sprintf("host discovery failed (%v); sweeping all targets", err))
+		} else {
+			if dres.NmapVersion != "" {
+				res.NmapVersion = dres.NmapVersion
+			}
+			var liveDisc []model.Host
+			for _, h := range dres.Hosts {
+				if h.Status != "down" {
+					liveDisc = append(liveDisc, h)
+				}
+			}
+			if len(liveDisc) == 0 {
+				return nil
+			}
+			sweepSpec, discoveredMap = buildLiveSpec(liveDisc, spec)
+		}
+	}
+
+	// Phase 2: High-concurrency Go TCP sweep across live hosts only.
 	fopts := fastscan.Options{
 		Concurrency:  req.Concurrency,
 		ProbeTimeout: req.ProbeTimeout,
@@ -243,9 +289,10 @@ func (e *Engine) runHybridMode(
 		NoDNS:        req.NoDNS,
 		ARPTablePath: config.DefaultARPTablePath,
 	}
-	e.log(req, "Phase 1/2: Go fast sweep (%d ports across targets)...", len(ports))
-	fastHosts, warns := fastscan.ScanPorts(ctx, spec, ports, fopts, e.SvcDB, e.OUIDB)
+	e.progress(req, "[2/3] Fast-sweeping %d port(s) across %d live host(s)...", len(ports), len(sweepSpec.IPs)+len(sweepSpec.Hostnames))
+	fastHosts, warns := fastscan.ScanPorts(ctx, sweepSpec, ports, fopts, e.SvcDB, e.OUIDB)
 	res.Warnings = append(res.Warnings, warns...)
+	fastHosts = mergeDiscoveredMetadata(discoveredMap, fastHosts)
 
 	var liveIPs []string
 	openPortSet := make(map[uint16]struct{})
@@ -264,7 +311,7 @@ func (e *Engine) runHybridMode(
 		}
 	}
 
-	// If no open TCP ports found and no UDP requested, return discovered live hosts (if any).
+	// If no open TCP ports found and no UDP requested, return discovered live hosts.
 	if len(openPortSet) == 0 && !(req.UDP && e.NmapCaps.IsRoot) {
 		res.Hosts = fastHosts
 		if req.UDP && !e.NmapCaps.IsRoot {
@@ -273,10 +320,10 @@ func (e *Engine) runHybridMode(
 		return nil
 	}
 
-	// Phase 2: Targeted Nmap deep fingerprinting on only live IPs and discovered open ports.
+	// Phase 3: Targeted Nmap fingerprinting on only live IPs and discovered open ports.
 	nmapTargets := liveIPs
 	if len(nmapTargets) == 0 {
-		nmapTargets = spec.NmapArgs
+		nmapTargets = sweepSpec.NmapArgs
 	}
 	var openPortsSlice []uint16
 	for p := range openPortSet {
@@ -289,7 +336,7 @@ func (e *Engine) runHybridMode(
 
 	nmapOpts := buildNmapOptions(req, nmapTargets, res.Profile, targetedPorts, topN, true)
 
-	e.log(req, "Phase 2/2: Nmap fingerprinting (%d live hosts, ports=%s)...", len(nmapTargets), targetedPorts)
+	e.progress(req, "[3/3] Fingerprinting %d live host(s) on port(s) %s with Nmap...", len(nmapTargets), targetedPorts)
 	nres, nwarns, err := nmap.Run(ctx, e.NmapBin, nmapOpts, e.OUIDB)
 	res.Warnings = append(res.Warnings, nwarns...)
 	if err != nil {
@@ -310,6 +357,59 @@ func (e *Engine) runHybridMode(
 		ARPTablePath: config.DefaultARPTablePath,
 	}, e.OUIDB)
 	return nil
+}
+
+func buildLiveSpec(discHosts []model.Host, orig *target.Spec) (*target.Spec, map[string]model.Host) {
+	liveSpec := &target.Spec{
+		Raw:      orig.Raw,
+		Excludes: orig.Excludes,
+	}
+	discMap := make(map[string]model.Host, len(discHosts))
+	seen := make(map[netip.Addr]struct{}, len(discHosts))
+
+	for _, h := range discHosts {
+		if h.IP == "" {
+			continue
+		}
+		discMap[h.IP] = h
+		if addr, err := netip.ParseAddr(h.IP); err == nil {
+			addr = addr.Unmap()
+			if _, ok := seen[addr]; !ok {
+				seen[addr] = struct{}{}
+				liveSpec.IPs = append(liveSpec.IPs, addr)
+				liveSpec.NmapArgs = append(liveSpec.NmapArgs, addr.String())
+			}
+		}
+	}
+	return liveSpec, discMap
+}
+
+func mergeDiscoveredMetadata(discMap map[string]model.Host, scanned []model.Host) []model.Host {
+	if len(discMap) == 0 {
+		return scanned
+	}
+	out := make([]model.Host, 0, max(len(discMap), len(scanned)))
+	seen := make(map[string]struct{}, len(scanned))
+
+	for _, h := range scanned {
+		seen[h.IP] = struct{}{}
+		if dh, ok := discMap[h.IP]; ok {
+			if h.MAC == "" {
+				h.MAC = dh.MAC
+			}
+			if h.Vendor == "" {
+				h.Vendor = dh.Vendor
+			}
+			h.Hostnames = mergeHostnames(h.Hostnames, dh.Hostnames)
+		}
+		out = append(out, h)
+	}
+	for ip, dh := range discMap {
+		if _, ok := seen[ip]; !ok {
+			out = append(out, dh)
+		}
+	}
+	return out
 }
 
 func mergeHybridHosts(fastMap map[string]model.Host, nmapHosts []model.Host) []model.Host {
@@ -397,12 +497,6 @@ func (e *Engine) resolvePorts(profile, portSpec string, topPorts int) ([]uint16,
 	}
 }
 
-func (e *Engine) log(req ScanRequest, format string, args ...any) {
-	if req.Verbose && req.Logf != nil {
-		req.Logf(format, args...)
-	}
-}
-
 func buildNmapOptions(
 	req ScanRequest,
 	targets []string,
@@ -426,6 +520,19 @@ func buildNmapOptions(
 		SkipPing:    skipPing,
 		OpenOnly:    req.OpenOnly,
 	}
+}
+
+func (e *Engine) progress(req ScanRequest, format string, args ...any) {
+	if (req.Progress || req.Verbose) && req.Logf != nil {
+		req.Logf(format, args...)
+	}
+}
+
+func minDuration(a, b time.Duration) time.Duration {
+	if a < b {
+		return a
+	}
+	return b
 }
 
 func maxDuration(a, b time.Duration) time.Duration {

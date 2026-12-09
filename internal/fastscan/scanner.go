@@ -47,7 +47,7 @@ var (
 )
 
 // DiscoveryProbePorts are checked during pure-Go host discovery sweeps.
-var DiscoveryProbePorts = []uint16{22, 80, 443, 445, 3389, 8080}
+var DiscoveryProbePorts = []uint16{22, 53, 80, 443, 445, 3389, 8080, 8443}
 
 // ResolveTargets converts parsed target IPs and hostnames into deduplicated IP
 // strings mapped to any user-supplied hostnames.
@@ -410,18 +410,18 @@ func scanTCPPort(
 }
 
 func grabBanner(conn net.Conn, ip string, p *model.Port, timeout time.Duration) {
-	passiveWait := minDuration(timeout, 350*time.Millisecond)
+	passiveWait := minDuration(timeout, 200*time.Millisecond)
 	if isLikelyHTTPPort(p.Number, p.Service) {
-		passiveWait = minDuration(timeout, 80*time.Millisecond)
+		passiveWait = minDuration(timeout, 50*time.Millisecond)
 	}
 	_ = conn.SetReadDeadline(time.Now().Add(passiveWait))
 
 	buf := make([]byte, 1024)
 	n, err := conn.Read(buf)
 	if n == 0 && (err == nil || isTimeout(err)) && !isKnownNonHTTPPort(p.Number, p.Service) {
-		_ = conn.SetWriteDeadline(time.Now().Add(500 * time.Millisecond))
+		_ = conn.SetWriteDeadline(time.Now().Add(350 * time.Millisecond))
 		_, _ = io.WriteString(conn, fmt.Sprintf("HEAD / HTTP/1.0\r\nHost: %s\r\nUser-Agent: netscope\r\n\r\n", ip))
-		_ = conn.SetReadDeadline(time.Now().Add(minDuration(timeout, 750*time.Millisecond)))
+		_ = conn.SetReadDeadline(time.Now().Add(minDuration(timeout, 450*time.Millisecond)))
 		n, _ = conn.Read(buf)
 	}
 	if n <= 0 {
