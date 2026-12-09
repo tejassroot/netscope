@@ -1,0 +1,69 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Run tests before release
+        run: go test -count=1 -race ./...
+
+      - name: Build multi-platform archives
+        env:
+          VERSION: ${{ github.ref_name }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          mkdir -p dist
+          BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          SHORT_COMMIT=$(echo "$COMMIT" | cut -c1-7)
+          LDFLAGS="-s -w -X github.com/tejassroot/netscope/internal/config.Version=${VERSION} -X github.com/tejassroot/netscope/internal/config.Commit=${SHORT_COMMIT} -X github.com/tejassroot/netscope/internal/config.BuildDate=${BUILD_DATE}"
+
+          build_target() {
+            local goos="$1"
+            local goarch="$2"
+            local stage="dist/netscope_${VERSION}_${goos}_${goarch}"
+            mkdir -p "$stage"
+            local bin="netscope"
+            if [ "$goos" = "windows" ]; then bin="netscope.exe"; fi
+            CGO_ENABLED=0 GOOS="$goos" GOARCH="$goarch" go build -ldflags "$LDFLAGS" -o "${stage}/${bin}" ./cmd/netscope
+            cp README.md LICENSE SECURITY.md "$stage/"
+            if [ "$goos" = "windows" ]; then
+              (cd dist && zip -rq "netscope_${VERSION}_${goos}_${goarch}.zip" "netscope_${VERSION}_${goos}_${goarch}")
+            else
+              tar -C dist -czf "dist/netscope_${VERSION}_${goos}_${goarch}.tar.gz" "netscope_${VERSION}_${goos}_${goarch}"
+            fi
+            rm -rf "$stage"
+          }
+
+          build_target linux amd64
+          build_target linux arm64
+          build_target darwin amd64
+          build_target darwin arm64
+          build_target windows amd64
+
+          (cd dist && sha256sum *.tar.gz *.zip > checksums.txt)
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" dist/* \
+            --title "netscope ${{ github.ref_name }}" \
+            --generate-notes

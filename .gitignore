@@ -1,0 +1,14 @@
+# Binaries
+/netscope
+/bin/
+*.exe
+
+# Test & coverage
+coverage.out
+coverage.html
+
+# Generated local reports & state
+/reports/
+.netscope/
+*.xml
+*.html

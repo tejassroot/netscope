@@ -1,0 +1,8 @@
+bin/
+.git/
+.github/
+reports/
+coverage.out
+coverage.html
+*.xml
+*.html
